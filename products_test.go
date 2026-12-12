@@ -448,3 +448,67 @@ func TestProductsAPIValidation(t *testing.T) {
 		t.Errorf("只给分类应返回 200，实际 %d", rec.Code)
 	}
 }
+
+// 英文全名（v2.15）：可单独更新，搜索能按全名找到缩写小票名。
+func TestProductEnglishFullNameSearch(t *testing.T) {
+	app := testApp(t)
+	rec := &Receipt{ID: "full1", Store: "FREMONT", StoreNo: "999", PurchasedAt: "2026-09-12 14:25",
+		SubtotalCents: 1000, TotalCents: 1000, ItemCount: 1}
+	if err := app.store.CreateReceipt(rec, []ReceiptItem{fakeItem("9000010", "ACME COCOWTR 1L", 1, 1000)}); err != nil {
+		t.Fatalf("建小票失败：%v", err)
+	}
+	if _, err := app.store.UpsertProducts([]ProductUpdate{
+		{ItemNumber: "9000010", NameZh: strptr("Acme 椰子水 1L"), Category: strptr("乳制品/饮品")},
+	}); err != nil {
+		t.Fatalf("建词条失败：%v", err)
+	}
+	if got, _ := app.store.SearchItems("coconut water", 30); len(got) != 0 {
+		t.Fatalf("补全名前不应搜到，实际 %d 条", len(got))
+	}
+	// 只更新英文全名，不动中文名/分类
+	if _, err := app.store.UpsertProducts([]ProductUpdate{
+		{ItemNumber: "9000010", NameEnFull: strptr("Acme Coconut Water 1L")},
+	}); err != nil {
+		t.Fatalf("更新全名失败：%v", err)
+	}
+	p, err := app.store.GetProduct("9000010")
+	if err != nil || p.NameEnFull != "Acme Coconut Water 1L" || p.NameZh != "Acme 椰子水 1L" {
+		t.Fatalf("词条 = %+v, %v", p, err)
+	}
+	got, err := app.store.SearchItems("coconut water", 30)
+	if err != nil || len(got) != 1 || got[0].ItemNo != "9000010" || got[0].NameEnFull != "Acme Coconut Water 1L" {
+		t.Fatalf("按全名搜 = %+v, %v", got, err)
+	}
+}
+
+// v2.15 旧库迁移：products 没有 name_en_full 列时 openStore 自动补列。
+func TestProductMigrationAddsEnglishFullName(t *testing.T) {
+	dir := t.TempDir()
+	raw, err := sql.Open("sqlite", "file:"+dir+"/receiptbin.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`CREATE TABLE products (
+		item_number TEXT PRIMARY KEY, name_zh TEXT NOT NULL DEFAULT '',
+		category TEXT NOT NULL DEFAULT '', name_en TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL);
+		INSERT INTO products VALUES ('9000011', '测试椰子水', '乳制品/饮品', 'COCOWTR', '2026-09-12')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+	store, err := openStore(dir)
+	if err != nil {
+		t.Fatalf("旧库 openStore 失败：%v", err)
+	}
+	defer store.Close()
+	p, err := store.GetProduct("9000011")
+	if err != nil || p.NameEnFull != "" {
+		t.Fatalf("迁移后词条 = %+v, %v", p, err)
+	}
+	if _, err := store.UpsertProducts([]ProductUpdate{
+		{ItemNumber: "9000011", NameEnFull: strptr("Coconut Water")},
+	}); err != nil {
+		t.Fatalf("迁移后写全名失败：%v", err)
+	}
+}

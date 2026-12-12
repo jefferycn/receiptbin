@@ -47,7 +47,7 @@ func (a *App) listProductsHandler(w http.ResponseWriter, r *http.Request) {
 
 // upsertProductsHandler POST /api/products：批量新增/更新词条。
 // 请求体：{"items":[{"item_number":"9000001","name_zh":"中文名","category":"食品"}]}
-// name_zh 与 category 各自可选，但每条至少提供一个；category 必须是已知分类。
+// name_zh、category、name_en_full 各自可选，但每条至少提供一个；category 必须是已知分类。
 // 更新会追溯改掉该货号的历史商品行，响应里按条报告改动行数。
 func (a *App) upsertProductsHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -55,6 +55,7 @@ func (a *App) upsertProductsHandler(w http.ResponseWriter, r *http.Request) {
 			ItemNumber string  `json:"item_number"`
 			NameZh     *string `json:"name_zh"`
 			Category   *string `json:"category"`
+			NameEnFull *string `json:"name_en_full"`
 		} `json:"items"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -84,8 +85,9 @@ func (a *App) upsertProductsHandler(w http.ResponseWriter, r *http.Request) {
 		seen[no] = true
 		hasZh := it.NameZh != nil && strings.TrimSpace(*it.NameZh) != ""
 		hasCat := it.Category != nil && strings.TrimSpace(*it.Category) != ""
-		if !hasZh && !hasCat {
-			writeErr(w, http.StatusBadRequest, "货号 "+no+" 至少要提供 name_zh 或 category 之一")
+		hasFull := it.NameEnFull != nil && strings.TrimSpace(*it.NameEnFull) != ""
+		if !hasZh && !hasCat && !hasFull {
+			writeErr(w, http.StatusBadRequest, "货号 "+no+" 至少要提供 name_zh、category 或 name_en_full 之一")
 			return
 		}
 		if hasCat && !validCategory(strings.TrimSpace(*it.Category)) {
@@ -98,6 +100,9 @@ func (a *App) upsertProductsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		if hasCat {
 			e.Category = it.Category
+		}
+		if hasFull {
+			e.NameEnFull = it.NameEnFull
 		}
 		entries = append(entries, e)
 	}

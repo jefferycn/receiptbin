@@ -30,7 +30,7 @@ async function search(query) {
     return;
   }
   results.innerHTML = items.map(it => {
-    const en = nameEnSub(it);
+    const en = it.name_en_full || nameEnSub(it);
     return '<div class="item-row" onclick="location.href=\'/item/' + encodeURIComponent(it.item_no) + '\'">' +
     '<div class="row-head"><span class="row-title">' + esc(displayName(it)) + '</span>' +
     '<span class="row-meta money">' + fmtMoney(it.last_price_cents) + '</span></div>' +

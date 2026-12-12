@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS products (
 	name_zh TEXT NOT NULL DEFAULT '',
 	category TEXT NOT NULL DEFAULT '',
 	name_en TEXT NOT NULL DEFAULT '',
+	name_en_full TEXT NOT NULL DEFAULT '',
 	updated_at TEXT NOT NULL
 );
 
@@ -202,6 +203,11 @@ func openStore(dataDir string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// v2.15 迁移：给旧库的 products 补英文全名列（搜索用，新库已有）。
+	if err := migrateAddProductFullName(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return &Store{db: db, dataDir: dataDir}, nil
 }
 
@@ -281,4 +287,30 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// migrateAddProductFullName 给旧库的 products 补 name_en_full 列（新库已有，跳过）。
+func migrateAddProductFullName(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(products)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == "name_en_full" {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(`ALTER TABLE products ADD COLUMN name_en_full TEXT NOT NULL DEFAULT ''`)
+	return err
 }

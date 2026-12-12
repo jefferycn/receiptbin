@@ -18,16 +18,18 @@ type Product struct {
 	ItemNumber string `json:"item_number"`
 	NameZh     string `json:"name_zh"`
 	Category   string `json:"category"`
-	NameEn     string `json:"name_en"` // 最后一次见到的英文名，仅供对照
+	NameEn     string `json:"name_en"`      // 最后一次见到的小票缩写名，仅供对照
+	NameEnFull string `json:"name_en_full"` // 英文全名（搜索用，助手维护）
 	UpdatedAt  string `json:"updated_at"`
 }
 
-// ProductUpdate 是一次词典更新里的单条：NameZh 与 Category 各自可选
+// ProductUpdate 是一次词典更新里的单条：各字段可选
 // （nil = 不动该字段），但至少要提供一个。
 type ProductUpdate struct {
 	ItemNumber string
 	NameZh     *string
 	Category   *string
+	NameEnFull *string
 }
 
 // UpsertResult 是单条更新的结果。
@@ -48,7 +50,7 @@ type UnmappedItem struct {
 // ListProducts 返回全部词条（按货号排序）。
 func (s *Store) ListProducts() ([]Product, error) {
 	rows, err := s.db.Query(
-		`SELECT item_number, name_zh, category, name_en, updated_at FROM products ORDER BY item_number`)
+		`SELECT item_number, name_zh, category, name_en, name_en_full, updated_at FROM products ORDER BY item_number`)
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +58,7 @@ func (s *Store) ListProducts() ([]Product, error) {
 	out := []Product{}
 	for rows.Next() {
 		var p Product
-		if err := rows.Scan(&p.ItemNumber, &p.NameZh, &p.Category, &p.NameEn, &p.UpdatedAt); err != nil {
+		if err := rows.Scan(&p.ItemNumber, &p.NameZh, &p.Category, &p.NameEn, &p.NameEnFull, &p.UpdatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -68,8 +70,8 @@ func (s *Store) ListProducts() ([]Product, error) {
 func (s *Store) GetProduct(itemNo string) (*Product, error) {
 	p := &Product{}
 	err := s.db.QueryRow(
-		`SELECT item_number, name_zh, category, name_en, updated_at FROM products WHERE item_number = ?`,
-		itemNo).Scan(&p.ItemNumber, &p.NameZh, &p.Category, &p.NameEn, &p.UpdatedAt)
+		`SELECT item_number, name_zh, category, name_en, name_en_full, updated_at FROM products WHERE item_number = ?`,
+		itemNo).Scan(&p.ItemNumber, &p.NameZh, &p.Category, &p.NameEn, &p.NameEnFull, &p.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, errNotFound
 	}
@@ -85,7 +87,7 @@ func (s *Store) ProductsFor(itemNos []string) map[string]Product {
 	if len(itemNos) == 0 {
 		return out
 	}
-	q := `SELECT item_number, name_zh, category, name_en, updated_at FROM products WHERE item_number IN (`
+	q := `SELECT item_number, name_zh, category, name_en, name_en_full, updated_at FROM products WHERE item_number IN (`
 	args := make([]any, 0, len(itemNos))
 	for i, n := range itemNos {
 		if i > 0 {
@@ -102,7 +104,7 @@ func (s *Store) ProductsFor(itemNos []string) map[string]Product {
 	defer rows.Close()
 	for rows.Next() {
 		var p Product
-		if err := rows.Scan(&p.ItemNumber, &p.NameZh, &p.Category, &p.NameEn, &p.UpdatedAt); err == nil {
+		if err := rows.Scan(&p.ItemNumber, &p.NameZh, &p.Category, &p.NameEn, &p.NameEnFull, &p.UpdatedAt); err == nil {
 			out[p.ItemNumber] = p
 		}
 	}
@@ -126,8 +128,8 @@ func (s *Store) UpsertProducts(entries []ProductUpdate) ([]UpsertResult, error) 
 		var cur Product
 		var created bool
 		err := tx.QueryRow(
-			`SELECT item_number, name_zh, category, name_en, updated_at FROM products WHERE item_number = ?`,
-			itemNo).Scan(&cur.ItemNumber, &cur.NameZh, &cur.Category, &cur.NameEn, &cur.UpdatedAt)
+			`SELECT item_number, name_zh, category, name_en, name_en_full, updated_at FROM products WHERE item_number = ?`,
+			itemNo).Scan(&cur.ItemNumber, &cur.NameZh, &cur.Category, &cur.NameEn, &cur.NameEnFull, &cur.UpdatedAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			created = true
 			cur = Product{ItemNumber: itemNo}
@@ -140,6 +142,9 @@ func (s *Store) UpsertProducts(entries []ProductUpdate) ([]UpsertResult, error) 
 		if e.Category != nil {
 			cur.Category = strings.TrimSpace(*e.Category)
 		}
+		if e.NameEnFull != nil {
+			cur.NameEnFull = strings.TrimSpace(*e.NameEnFull)
+		}
 		// name_en：从最近一次购买记录里取英文名（仅供对照，不影响展示）
 		var lastName string
 		if err := tx.QueryRow(
@@ -150,12 +155,13 @@ func (s *Store) UpsertProducts(entries []ProductUpdate) ([]UpsertResult, error) 
 		}
 		cur.UpdatedAt = now
 		if _, err := tx.Exec(
-			`INSERT INTO products (item_number, name_zh, category, name_en, updated_at)
-			 VALUES (?, ?, ?, ?, ?)
+			`INSERT INTO products (item_number, name_zh, category, name_en, name_en_full, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?)
 			 ON CONFLICT(item_number) DO UPDATE SET
 				name_zh = excluded.name_zh, category = excluded.category,
-				name_en = excluded.name_en, updated_at = excluded.updated_at`,
-			cur.ItemNumber, cur.NameZh, cur.Category, cur.NameEn, cur.UpdatedAt); err != nil {
+				name_en = excluded.name_en, name_en_full = excluded.name_en_full,
+				updated_at = excluded.updated_at`,
+			cur.ItemNumber, cur.NameZh, cur.Category, cur.NameEn, cur.NameEnFull, cur.UpdatedAt); err != nil {
 			return nil, err
 		}
 		// 追溯：改掉该货号全部历史商品行的中文名/分类（只改提供的字段）

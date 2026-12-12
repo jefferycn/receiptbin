@@ -593,6 +593,7 @@ type ItemSummary struct {
 	ItemNo        string `json:"item_no"`
 	Name          string `json:"name"`
 	NameZh        string `json:"name_zh"`
+	NameEnFull    string `json:"name_en_full,omitempty"`
 	Category      string `json:"category"`
 	PurchaseCount int    `json:"purchase_count"`
 	LastPrice     int    `json:"last_price_cents"`
@@ -643,7 +644,7 @@ func (s *Store) SearchItems(q string, limit int) ([]ItemSummary, error) {
 			 JOIN receipts r3 ON r3.id = ri3.receipt_id
 			 WHERE ri3.item_no = ri.item_no ORDER BY r3.purchased_at DESC LIMIT 1),
 			GROUP_CONCAT(DISTINCT ri.name), GROUP_CONCAT(DISTINCT ri.name_zh),
-			COALESCE(MAX(p.name_en), ''), COALESCE(MAX(p.name_zh), '')
+			COALESCE(MAX(p.name_en), ''), COALESCE(MAX(p.name_zh), ''), COALESCE(MAX(p.name_en_full), '')
 		 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
 		 LEFT JOIN products p ON p.item_number = ri.item_no
 		 GROUP BY ri.item_no
@@ -657,11 +658,11 @@ func (s *Store) SearchItems(q string, limit int) ([]ItemSummary, error) {
 		var x ItemSummary
 		var names, namesZh, prodEn, prodZh string
 		if err := rows.Scan(&x.ItemNo, &x.Name, &x.NameZh, &x.Category, &x.PurchaseCount,
-			&x.LastPrice, &x.LastDate, &x.LastStore, &names, &namesZh, &prodEn, &prodZh); err != nil {
+			&x.LastPrice, &x.LastDate, &x.LastStore, &names, &namesZh, &prodEn, &prodZh, &x.NameEnFull); err != nil {
 			return nil, err
 		}
 		haystack := normalizeSearch(names) + "|" + normalizeSearch(namesZh) + "|" +
-			normalizeSearch(prodEn) + "|" + normalizeSearch(prodZh) + "|" + x.ItemNo
+			normalizeSearch(prodEn) + "|" + normalizeSearch(prodZh) + "|" + normalizeSearch(x.NameEnFull) + "|" + x.ItemNo
 		match := true
 		for _, t := range tokens {
 			if !strings.Contains(haystack, t) {
