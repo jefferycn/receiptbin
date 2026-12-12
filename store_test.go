@@ -438,3 +438,56 @@ func TestReturnsDeletedWithReceipt(t *testing.T) {
 		t.Errorf("删小票后退货记录应一起删，实际 %d 条", len(list))
 	}
 }
+
+// 英文搜索（v2.14）：小票英文名挤成一团/省标点时，带空格或标点的查法也要能找到。
+func TestSearchItemsEnglish(t *testing.T) {
+	app := testApp(t)
+	rec := &Receipt{ID: "se1", Store: "FREMONT", StoreNo: "999", PurchasedAt: "2026-09-12 14:25",
+		SubtotalCents: 3000, TotalCents: 3000, ItemCount: 3}
+	items := []ReceiptItem{
+		{ItemNo: "3000020", Name: "ACME GLUEGUN", NameZh: "Acme 热熔胶枪", Qty: 1,
+			UnitPriceCents: 1000, NetCents: 1000, Category: "家居"},
+		{ItemNo: "3000021", Name: "HOTTOFUSOUP", NameZh: "韩式辣嫩豆腐汤", Qty: 1,
+			UnitPriceCents: 1000, NetCents: 1000, Category: "烘焙/干货"},
+		{ItemNo: "3000022", Name: "TOMS OATMEAL", NameZh: "燕麦片", Qty: 1,
+			UnitPriceCents: 1000, NetCents: 1000, Category: "烘焙/干货"},
+	}
+	if err := app.store.CreateReceipt(rec, items); err != nil {
+		t.Fatalf("建小票失败：%v", err)
+	}
+	cases := []struct{ q, want string }{
+		{"glue gun", "3000020"},      // 带空格 vs 挤成一团
+		{"GLUEGUN", "3000020"},       // 原样
+		{"acme", "3000020"},          // 小写品牌
+		{"tofu soup", "3000021"},     // 两词都在一团里
+		{"soup tofu", "3000021"},     // 词序颠倒
+		{"tom's oatmeal", "3000022"}, // 标点忽略
+		{"热熔胶枪", "3000020"},          // 中文照常
+		{"豆腐汤", "3000021"},
+		{"3000021", "3000021"}, // 货号
+	}
+	for _, c := range cases {
+		got, err := app.store.SearchItems(c.q, 30)
+		if err != nil {
+			t.Fatalf("搜 %q 失败：%v", c.q, err)
+		}
+		found := false
+		for _, x := range got {
+			if x.ItemNo == c.want {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("搜 %q 没找到 %s（结果 %d 条）", c.q, c.want, len(got))
+		}
+	}
+	// 每词都要命中：多一个不存在的词就不该出结果
+	if got, _ := app.store.SearchItems("glue hammer", 30); len(got) != 0 {
+		t.Errorf("搜 glue hammer 应为空，实际 %d 条", len(got))
+	}
+	// 货号精确排最前
+	got, _ := app.store.SearchItems("3000021", 30)
+	if len(got) == 0 || got[0].ItemNo != "3000021" {
+		t.Errorf("货号精确应排最前，实际 %+v", got)
+	}
+}

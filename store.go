@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var errNotFound = errors.New("not found")
@@ -599,14 +600,22 @@ type ItemSummary struct {
 	LastStore     string `json:"last_store"`
 }
 
-func likeEscape(q string) string {
-	// LIKE 通配符转义，避免用户输入的 % _ 改变语义
-	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-	return "%" + r.Replace(q) + "%"
+// normalizeSearch 把搜索文本归一：大写，只留字母与数字（含中文）。
+// 小票英文名常挤成一团或省标点（GLUEGUN、HOTTOFUSOUP、TOMS），
+// 归一后搜 "glue gun"、"tofu soup"、"tom's" 都能对上。
+func normalizeSearch(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(s) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
-// SearchItems 按货号或品名搜商品（货号精确优先，品名模糊）。
-// 品名同时匹配英文名与中文名（中文名用普通 LIKE，不转大写）。
+// SearchItems 按货号或品名搜商品（货号精确优先）。
+// 查询按空格拆词，每词都要在货号/英文名/中文名/词典名里出现（归一后子串匹配，
+// 不分大小写、忽略空格标点）。个人库商品就几百种，全表分组后在内存里筛即可。
 func (s *Store) SearchItems(q string, limit int) ([]ItemSummary, error) {
 	q = strings.TrimSpace(q)
 	if q == "" {
@@ -614,6 +623,15 @@ func (s *Store) SearchItems(q string, limit int) ([]ItemSummary, error) {
 	}
 	if limit <= 0 || limit > 100 {
 		limit = 30
+	}
+	var tokens []string
+	for _, t := range strings.Fields(q) {
+		if n := normalizeSearch(t); n != "" {
+			tokens = append(tokens, n)
+		}
+	}
+	if len(tokens) == 0 {
+		return []ItemSummary{}, nil
 	}
 	rows, err := s.db.Query(
 		`SELECT ri.item_no, MAX(ri.name), MAX(ri.name_zh), MAX(ri.category), COUNT(*),
@@ -623,28 +641,54 @@ func (s *Store) SearchItems(q string, limit int) ([]ItemSummary, error) {
 			MAX(r.purchased_at),
 			(SELECT r3.store FROM receipt_items ri3
 			 JOIN receipts r3 ON r3.id = ri3.receipt_id
-			 WHERE ri3.item_no = ri.item_no ORDER BY r3.purchased_at DESC LIMIT 1)
+			 WHERE ri3.item_no = ri.item_no ORDER BY r3.purchased_at DESC LIMIT 1),
+			GROUP_CONCAT(DISTINCT ri.name), GROUP_CONCAT(DISTINCT ri.name_zh),
+			COALESCE(MAX(p.name_en), ''), COALESCE(MAX(p.name_zh), '')
 		 FROM receipt_items ri JOIN receipts r ON r.id = ri.receipt_id
-		 WHERE ri.item_no LIKE ? ESCAPE '\' OR UPPER(ri.name) LIKE UPPER(?) ESCAPE '\'
-		 OR ri.name_zh LIKE ? ESCAPE '\'
+		 LEFT JOIN products p ON p.item_number = ri.item_no
 		 GROUP BY ri.item_no
-		 ORDER BY CASE WHEN ri.item_no = ? THEN 0 ELSE 1 END, MAX(r.purchased_at) DESC
-		 LIMIT ?`,
-		likeEscape(q), likeEscape(q), likeEscape(q), q, limit)
+		 ORDER BY MAX(r.purchased_at) DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []ItemSummary{}
+	var exact, rest []ItemSummary
 	for rows.Next() {
 		var x ItemSummary
+		var names, namesZh, prodEn, prodZh string
 		if err := rows.Scan(&x.ItemNo, &x.Name, &x.NameZh, &x.Category, &x.PurchaseCount,
-			&x.LastPrice, &x.LastDate, &x.LastStore); err != nil {
+			&x.LastPrice, &x.LastDate, &x.LastStore, &names, &namesZh, &prodEn, &prodZh); err != nil {
 			return nil, err
 		}
-		out = append(out, x)
+		haystack := normalizeSearch(names) + "|" + normalizeSearch(namesZh) + "|" +
+			normalizeSearch(prodEn) + "|" + normalizeSearch(prodZh) + "|" + x.ItemNo
+		match := true
+		for _, t := range tokens {
+			if !strings.Contains(haystack, t) {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		if x.ItemNo == q {
+			exact = append(exact, x)
+		} else {
+			rest = append(rest, x)
+		}
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := append(exact, rest...)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	if out == nil {
+		out = []ItemSummary{}
+	}
+	return out, nil
 }
 
 // GetItemPurchases 返回某货号的全部购买记录（时间升序，画价格线用）。
