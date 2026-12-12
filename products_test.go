@@ -512,3 +512,21 @@ func TestProductMigrationAddsEnglishFullName(t *testing.T) {
 		t.Fatalf("迁移后写全名失败：%v", err)
 	}
 }
+
+// 盯价清单带词典中英文全名（没买过的商品也一样）。
+func TestWatchlistCarriesFullNames(t *testing.T) {
+	app := testApp(t)
+	if _, err := app.store.UpsertProducts([]ProductUpdate{
+		{ItemNumber: "9000012", NameZh: strptr("Acme 女士长袖T恤 2件装"), Category: strptr("日用品"),
+			NameEnFull: strptr("Acme Women's Long Sleeve T-shirt, 2-pack")},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.store.AddWatch("9000012", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := app.store.ListWatchlist()
+	if err != nil || len(ws) != 1 || ws[0].NameZh == "" || ws[0].NameEnFull != "Acme Women's Long Sleeve T-shirt, 2-pack" {
+		t.Fatalf("盯价 = %+v, %v", ws, err)
+	}
+}

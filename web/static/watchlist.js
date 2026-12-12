@@ -28,6 +28,7 @@ async function load() {
       '<div class="row-head" style="display:flex;gap:8px;align-items:center">' +
       '<strong style="flex:1;min-width:0">' + esc(displayName(w) || w.item_no) + '</strong>' +
       '<span class="muted">' + esc(w.item_no) + '</span></div>' +
+      (w.name_en_full ? '<p class="muted" style="margin:4px 0 0">' + esc(w.name_en_full) + '</p>' : '') +
       '<p style="margin:8px 0 0">' + obsLine + '</p>' +
       '<p class="muted" style="margin:4px 0 0">' + targetLine + '</p>' +
       '<div class="btn-row" style="margin-top:12px">' +

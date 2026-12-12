@@ -1157,6 +1157,7 @@ type Watch struct {
 	ItemNo      string `json:"item_no"`
 	Name        string `json:"name"`
 	NameZh      string `json:"name_zh"`
+	NameEnFull  string `json:"name_en_full,omitempty"`
 	TargetCents *int   `json:"target_cents"`
 	CreatedAt   string `json:"created_at"`
 	// LastObs 是最近一次观察（列表展示用，不进 watchlist 表）
@@ -1213,6 +1214,7 @@ func (s *Store) GetWatch(itemNo string) (*Watch, error) {
 	}
 	if p, err := s.GetProduct(itemNo); err == nil {
 		w.NameZh = p.NameZh
+		w.NameEnFull = p.NameEnFull
 	}
 	return w, nil
 }
@@ -1249,6 +1251,7 @@ func (s *Store) ListWatchlist() ([]Watch, error) {
 		for i := range out {
 			if out[i].ItemNo == no {
 				out[i].NameZh = p.NameZh
+				out[i].NameEnFull = p.NameEnFull
 			}
 		}
 	}
