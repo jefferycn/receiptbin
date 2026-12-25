@@ -4,8 +4,11 @@ package main
 // 夹具全是虚构数据（Riverton #456、货号 9000001/9000002）。
 
 import (
+	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -80,5 +83,52 @@ func TestRenumberItemAPI(t *testing.T) {
 	purchases, _ = app.store.GetItemPurchases("9000001")
 	if len(purchases) != 0 {
 		t.Errorf("改后 9000001 不应再有购买记录，实际 %d", len(purchases))
+	}
+}
+
+func TestReceiptPhotoUploadAPI(t *testing.T) {
+	app := testAPIApp(t, testAPIToken)
+	rec := doAPI(t, app, "POST", "/api/receipts", fakeReceiptJSON, testAPIToken)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("入库应返回 201，实际 %d：%s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	// 最小 JPEG 文件头 + 填充
+	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 100)...)
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("photo", "receipt.jpg")
+	fw.Write(jpeg)
+	mw.Close()
+	req := httptest.NewRequest("POST", "/api/receipts/"+resp.ID+"/photo", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+testAPIToken)
+	out := httptest.NewRecorder()
+	app.routes().ServeHTTP(out, req)
+	if out.Code != http.StatusOK {
+		t.Fatalf("传照片应返回 200，实际 %d：%s", out.Code, out.Body.String())
+	}
+	got, err := app.store.GetReceipt(resp.ID)
+	if err != nil || !got.HasPhoto || got.PhotoIsPDF {
+		t.Errorf("小票应挂上照片，实际 has_photo=%v is_pdf=%v err=%v", got.HasPhoto, got.PhotoIsPDF, err)
+	}
+	// 非图片应被拒绝
+	buf.Reset()
+	mw = multipart.NewWriter(&buf)
+	fw, _ = mw.CreateFormFile("photo", "x.txt")
+	fw.Write([]byte("not an image"))
+	mw.Close()
+	req = httptest.NewRequest("POST", "/api/receipts/"+resp.ID+"/photo", &buf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+testAPIToken)
+	out = httptest.NewRecorder()
+	app.routes().ServeHTTP(out, req)
+	if out.Code != http.StatusBadRequest {
+		t.Errorf("非图片应返回 400，实际 %d", out.Code)
 	}
 }

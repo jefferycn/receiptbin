@@ -181,6 +181,7 @@ func (a *App) routes() *http.ServeMux {
 	// 服务端照样对账 + 判重，不通过拒绝入库。请求体同确认页保存。
 	mux.HandleFunc("POST /api/receipts", a.requireAPIToken(a.addReceiptAPIHandler))
 	mux.HandleFunc("POST /api/items/renumber", a.requireAPIToken(a.renumberItemHandler))
+	mux.HandleFunc("POST /api/receipts/{id}/photo", a.requireAPIToken(a.uploadReceiptPhotoAPIHandler))
 
 	// 未匹配的路径：浏览器回首页，API 返回 404
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

@@ -1311,3 +1311,10 @@ func (s *Store) ObservationsFor(itemNo string) ([]Observation, error) {
 	}
 	return out, rows.Err()
 }
+
+// SetReceiptPhoto 把小票的附件路径指向新上传的照片。
+func (s *Store) SetReceiptPhoto(id, relPath string) error {
+	_, err := s.db.Exec(`UPDATE receipts SET photo_path = ?, updated_at = ? WHERE id = ?`,
+		relPath, nowStr(), id)
+	return err
+}

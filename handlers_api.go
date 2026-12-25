@@ -798,3 +798,84 @@ func (a *App) removeWatchHandler(w http.ResponseWriter, r *http.Request, u *User
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
+
+// uploadReceiptPhotoAPIHandler POST /api/receipts/{id}/photo（Bearer token，v2.16.2）：
+// 助手识别照片小票入库后，把原图传上来挂到这张小票上，详情页可点开对原件。
+// multipart 表单，文件字段名 photo；只收 JPG/PNG/WebP/HEIC，按文件头校验。
+func (a *App) uploadReceiptPhotoAPIHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	rec, err := a.store.GetReceipt(id)
+	if errors.Is(err, errNotFound) {
+		writeErr(w, http.StatusNotFound, "小票不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "数据库错误")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
+	if err := r.ParseMultipartForm(maxUploadSize); err != nil {
+		writeErr(w, http.StatusBadRequest, "文件太大或格式不对（上限 20MB）")
+		return
+	}
+	file, _, err := r.FormFile("photo")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "请上传小票照片（字段名 photo）")
+		return
+	}
+	defer file.Close()
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(file, head)
+	ext := imageExtForBytes(head[:n])
+	if ext == "" {
+		writeErr(w, http.StatusBadRequest, "只支持 JPG / PNG / WebP / HEIC 照片")
+		return
+	}
+	rel := "receipts/" + id + ext
+	dstPath := filepath.Join(a.store.dataDir, rel)
+	dst, err := os.Create(dstPath)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存照片失败")
+		return
+	}
+	if _, err := dst.Write(head[:n]); err != nil {
+		dst.Close()
+		os.Remove(dstPath)
+		writeErr(w, http.StatusInternalServerError, "保存照片失败")
+		return
+	}
+	if _, err := io.Copy(dst, file); err != nil {
+		dst.Close()
+		os.Remove(dstPath)
+		writeErr(w, http.StatusBadRequest, "文件太大或上传中断（上限 20MB）")
+		return
+	}
+	dst.Close()
+	if err := a.store.SetReceiptPhoto(id, rel); err != nil {
+		os.Remove(dstPath)
+		writeErr(w, http.StatusInternalServerError, "保存照片失败")
+		return
+	}
+	// 旧附件（不同后缀时）删掉，避免孤儿文件
+	if rec.PhotoPath != "" && rec.PhotoPath != rel {
+		os.Remove(filepath.Join(a.store.dataDir, filepath.FromSlash(rec.PhotoPath)))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "photo_path": rel})
+}
+
+// imageExtForBytes 按文件头判断图片类型，返回后缀；不是支持的图片返回空。
+func imageExtForBytes(b []byte) string {
+	switch {
+	case len(b) >= 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF:
+		return ".jpg"
+	case len(b) >= 8 && string(b[:8]) == "\x89PNG\r\n\x1a\n":
+		return ".png"
+	case len(b) >= 12 && string(b[:4]) == "RIFF" && string(b[8:12]) == "WEBP":
+		return ".webp"
+	case len(b) >= 12 && string(b[4:8]) == "ftyp" &&
+		(strings.HasPrefix(string(b[8:12]), "heic") || strings.HasPrefix(string(b[8:12]), "heix") ||
+			strings.HasPrefix(string(b[8:12]), "hevc") || strings.HasPrefix(string(b[8:12]), "mif1")):
+		return ".heic"
+	}
+	return ""
+}
