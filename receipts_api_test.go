@@ -60,3 +60,25 @@ func TestReceiptsAPIReconcileRejects(t *testing.T) {
 		t.Errorf("对账不通过应返回 400，实际 %d：%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestRenumberItemAPI(t *testing.T) {
+	app := testAPIApp(t, testAPIToken)
+	// 先以读错的货号入库，再改成正确货号
+	rec := doAPI(t, app, "POST", "/api/receipts", fakeReceiptJSON, testAPIToken)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("入库应返回 201，实际 %d：%s", rec.Code, rec.Body.String())
+	}
+	rec = doAPI(t, app, "POST", "/api/items/renumber",
+		`{"from":"9000001","to":"9000009"}`, testAPIToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("改货号应返回 200，实际 %d：%s", rec.Code, rec.Body.String())
+	}
+	purchases, err := app.store.GetItemPurchases("9000009")
+	if err != nil || len(purchases) != 1 {
+		t.Errorf("改后 9000009 应有 1 次购买记录，实际 %d err=%v", len(purchases), err)
+	}
+	purchases, _ = app.store.GetItemPurchases("9000001")
+	if len(purchases) != 0 {
+		t.Errorf("改后 9000001 不应再有购买记录，实际 %d", len(purchases))
+	}
+}

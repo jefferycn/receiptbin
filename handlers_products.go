@@ -152,3 +152,31 @@ func (a *App) listUnmappedHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
+
+// renumberItemHandler POST /api/items/renumber：把读错的货号整体改正。
+// 请求体：{"from":"1435250","to":"1495250"}。小票行、提醒、观察、
+// 词典、盯价、分类记忆一并改；目标已有词条时保留目标的。
+func (a *App) renumberItemHandler(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	req.From = strings.TrimSpace(req.From)
+	req.To = strings.TrimSpace(req.To)
+	if req.From == "" || req.To == "" || req.From == req.To {
+		writeErr(w, http.StatusBadRequest, "from 与 to 不能为空且不能相同")
+		return
+	}
+	counts, err := a.store.RenumberItem(req.From, req.To)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "改货号失败")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"from": req.From, "to": req.To, "updated": counts,
+	})
+}

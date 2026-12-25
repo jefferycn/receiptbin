@@ -272,3 +272,60 @@ func applyProducts(items []ParsedItem, cats map[string]string, prods map[string]
 		}
 	}
 }
+
+// RenumberItem 把一个货号整体改成另一个（OCR 读错一位时用）：
+// 小票商品行、提醒、价格观察、分类记忆、盯价清单、词典一并改，
+// 同一事务。目标货号已有词典/盯价/分类记忆时保留目标的，删掉来源的。
+// 返回各表改动行数。
+func (s *Store) RenumberItem(from, to string) (map[string]int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	counts := map[string]int{}
+	for _, q := range []struct{ name, sql string }{
+		{"receipt_items", `UPDATE receipt_items SET item_no = ? WHERE item_no = ?`},
+		{"alerts", `UPDATE alerts SET item_no = ? WHERE item_no = ?`},
+		{"price_observations", `UPDATE price_observations SET item_no = ? WHERE item_no = ?`},
+	} {
+		res, err := tx.Exec(q.sql, to, from)
+		if err != nil {
+			return nil, err
+		}
+		n, _ := res.RowsAffected()
+		counts[q.name] = int(n)
+	}
+	// 主键表：目标已有则删来源，否则改名
+	for _, q := range []struct{ name, table, col string }{
+		{"products", "products", "item_number"},
+		{"watchlist", "watchlist", "item_no"},
+		{"item_categories", "item_categories", "item_no"},
+	} {
+		var exists int
+		err := tx.QueryRow(`SELECT COUNT(*) FROM `+q.table+` WHERE `+q.col+` = ?`, to).Scan(&exists)
+		if err != nil {
+			return nil, err
+		}
+		var res interface{ RowsAffected() (int64, error) }
+		if exists > 0 {
+			r, err := tx.Exec(`DELETE FROM `+q.table+` WHERE `+q.col+` = ?`, from)
+			if err != nil {
+				return nil, err
+			}
+			res = r
+		} else {
+			r, err := tx.Exec(`UPDATE `+q.table+` SET `+q.col+` = ? WHERE `+q.col+` = ?`, to, from)
+			if err != nil {
+				return nil, err
+			}
+			res = r
+		}
+		n, _ := res.RowsAffected()
+		counts[q.name] = int(n)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return counts, nil
+}
