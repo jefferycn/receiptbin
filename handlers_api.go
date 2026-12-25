@@ -204,11 +204,10 @@ func (a *App) statsHandler(w http.ResponseWriter, r *http.Request, u *User) {
 
 // ---------- 小票上传与保存 ----------
 
-// uploadHandler 收小票照片或官网导出的 PDF，识别 + 解析，返回解析结果与分类建议。
+// uploadHandler 收 Costco 官网导出的小票 PDF，提文本层解析，返回解析结果。
 // 文件存在 data/pending/<uploadID>，确认保存时才挪到 receipts/。
-// 照片走 OCR + 纸质解析；PDF 走 pdftotext 提文本 + 导出格式解析（自带文本层，不用 OCR）。
-// 注意：OCR 可能跑几十秒，前端要显示进度；这里不设额外超时，
-// 依赖 http.Server 的整体超时与 ocr.go 里的 120 秒上限。
+// 照片小票不在程序里支持（v2.16 起）：照片发给助手识别，
+// 结构化结果经 POST /api/receipts 入库。扫描件/图片 PDF 同理。
 func (a *App) uploadHandler(w http.ResponseWriter, r *http.Request, u *User) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize)
 	if err := r.ParseMultipartForm(maxUploadSize); err != nil {
@@ -217,39 +216,17 @@ func (a *App) uploadHandler(w http.ResponseWriter, r *http.Request, u *User) {
 	}
 	file, header, err := r.FormFile("photo")
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请上传小票照片或 PDF")
+		writeErr(w, http.StatusBadRequest, "请上传 Costco 官网导出的小票 PDF")
 		return
 	}
 	defer file.Close()
-	isPDF := false
-	ext := ""
-	if header.Header.Get("Content-Type") == "application/pdf" {
-		ext, isPDF = ".pdf", true
-	}
-	if ext == "" {
-		var ok bool
-		ext, ok = extForContentType(header.Header.Get("Content-Type"))
-		if !ok {
-			// 有些浏览器不填 MIME，退化为按文件名后缀判断
-			switch strings.ToLower(filepath.Ext(header.Filename)) {
-			case ".jpg", ".jpeg":
-				ext = ".jpg"
-			case ".png":
-				ext = ".png"
-			case ".webp":
-				ext = ".webp"
-			case ".heic", ".heif":
-				ext = ".heic"
-			case ".pdf":
-				ext, isPDF = ".pdf", true
-			default:
-				writeErr(w, http.StatusBadRequest, "只支持 JPG / PNG / WebP / HEIC 照片或 PDF")
-				return
-			}
-		}
+	if header.Header.Get("Content-Type") != "application/pdf" &&
+		!strings.HasSuffix(strings.ToLower(header.Filename), ".pdf") {
+		writeErr(w, http.StatusBadRequest, "这里只支持官网导出的小票 PDF；照片小票请直接发给助手识别入库")
+		return
 	}
 	uploadID := randBase62(12)
-	pendingPath := filepath.Join(a.store.dataDir, "pending", uploadID+ext)
+	pendingPath := filepath.Join(a.store.dataDir, "pending", uploadID+".pdf")
 	dst, err := os.Create(pendingPath)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "保存上传文件失败")
@@ -262,52 +239,18 @@ func (a *App) uploadHandler(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	dst.Close()
-	// 按文件头校验真实类型，避免扩展名欺骗
-	if isPDF {
-		if !isPDFFile(pendingPath) {
-			os.Remove(pendingPath)
-			writeErr(w, http.StatusBadRequest, "上传的文件不是 PDF")
-			return
-		}
-	} else if !isImageFile(pendingPath) {
+	if !isPDFFile(pendingPath) {
 		os.Remove(pendingPath)
-		writeErr(w, http.StatusBadRequest, "上传的文件不是图片")
+		writeErr(w, http.StatusBadRequest, "上传的文件不是 PDF；照片小票请直接发给助手识别入库")
 		return
 	}
-	var text string
-	var parsed *ParsedReceipt
-	needsSnap := false
-	if isPDF {
-		// PDF：文本层导出格式 → 文本层照片格式 → 渲染成图再 OCR，
-		// 三路按打分选优（见 ParsePDFReceipt）。OCR 路径需要货号纠错。
-		parsed, text, needsSnap, err = ParsePDFReceipt(pendingPath)
-		if err != nil {
-			os.Remove(pendingPath)
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if needsSnap {
-			if known, err := a.store.KnownItemNumbers(); err == nil {
-				snapItemNumbers(parsed, known)
-			}
-		}
-	} else {
-		// 双 PSM 重试：PSM 6 效果不好时自动用 PSM 3 重跑，取打分高的那份
-		// （2026-11-21 实测：两个模式各有读不好的小票，不能只靠一个）。
-		parsed, text, err = OCRParseReceiptBest(pendingPath)
-		if err != nil {
-			os.Remove(pendingPath)
-			writeErr(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		// 货号纠错：同名同价、只差一位数字的货号合并（OCR 常把 5 读成 8），
-		// 库里已有的货号优先。纠错在对账与分类填充之前做。
-		if known, err := a.store.KnownItemNumbers(); err == nil {
-			snapItemNumbers(parsed, known)
-		}
+	parsed, text, err := ParsePDFReceipt(pendingPath)
+	if err != nil {
+		os.Remove(pendingPath)
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	// 分类与中文名：先查商品词典（中文名 + 分类），词典没有的退回分类记忆或“其他”。
-	// 确认页不再要求手动选分类：词典没覆盖的商品默认“其他”，事后用词典 API 批量改。
 	itemNos := make([]string, 0, len(parsed.Items))
 	for _, it := range parsed.Items {
 		itemNos = append(itemNos, it.ItemNo)
@@ -322,15 +265,27 @@ func (a *App) uploadHandler(w http.ResponseWriter, r *http.Request, u *User) {
 		"receipt":   parsed,
 		"problems":  problems,
 		"raw_text":  text,
-		"is_pdf":    isPDF,
+		"is_pdf":    true,
 	})
 }
 
-// createReceiptHandler 保存确认后的小票（前端传完整编辑结果）。
+// createReceiptHandler 是确认页保存入口（会话鉴权）。
+func (a *App) createReceiptHandler(w http.ResponseWriter, r *http.Request, u *User) {
+	a.saveReceiptHandler(w, r)
+}
+
+// addReceiptAPIHandler 是机器入库入口（Bearer token 鉴权，v2.16）：
+// 助手识别照片小票后把结构化结果发到这里。请求体与确认页保存相同
+// （upload_id 留空即可），对账与判重规则完全一致。
+func (a *App) addReceiptAPIHandler(w http.ResponseWriter, r *http.Request) {
+	a.saveReceiptHandler(w, r)
+}
+
+// saveReceiptHandler 保存一张完整小票（确认页或机器接口传完整结果）。
 // 服务端再做一次对账校验，不通过拒绝入库；重复小票（同店同日同交易号，
 // 或同店同日同总价）返回 409，前端确认后带 force=true 重试，或带
 // replace_id=<重复小票 id> 覆盖原有小票（同一事务里删旧写新）。
-func (a *App) createReceiptHandler(w http.ResponseWriter, r *http.Request, u *User) {
+func (a *App) saveReceiptHandler(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UploadID             string       `json:"upload_id"`
 		Store                string       `json:"store"`

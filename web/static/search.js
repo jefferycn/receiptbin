@@ -26,7 +26,7 @@ async function search(query) {
   if (mySeq !== seq) return; // 更新的搜索已发出，丢弃旧结果
   const items = d.items || [];
   if (!items.length) {
-    results.innerHTML = '<div class="empty">没找到“' + esc(query) + '”。<br>只搜买过的商品；没买过的请先扫小票入库。</div>';
+    results.innerHTML = '<div class="empty">没找到“' + esc(query) + '”。<br>只搜买过的商品；没买过的请先导入小票入库。</div>';
     return;
   }
   results.innerHTML = items.map(it => {

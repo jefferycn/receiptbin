@@ -1,5 +1,5 @@
 // ReceiptBin：自建 Costco 购物记录。
-// 小票拍照 → OCR 识别 → 确认入库；按分类统计花费、查商品购买记录、
+// 官网导出 PDF 导入 / 助手识别照片后经机器接口入库；按分类统计花费、查商品购买记录、
 // 30 天调价提醒、特定商品盯价。Go + SQLite，单二进制部署。
 package main
 
@@ -45,8 +45,7 @@ func main() {
 		Addr:              ":" + port,
 		Handler:           app.securityHeaders(mux),
 		ReadHeaderTimeout: 10 * time.Second,
-		// 写超时放宽到 3 分钟：OCR 大图可能跑一分多钟
-		WriteTimeout: 3 * time.Minute,
+		WriteTimeout:      time.Minute,
 	}
 	// 优雅停机：收到 SIGINT/SIGTERM 后等手头请求处理完再退出
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -176,6 +175,11 @@ func (a *App) routes() *http.ServeMux {
 
 	// ---- 价格观察 API（v1.9）：同上，盯价检查查到的价格经这里写入 ----
 	mux.HandleFunc("POST /api/observations", a.requireAPIToken(a.addObservationsAPIHandler))
+
+	// ---- 小票入库 API（v2.16）：助手识别照片小票后经这里写入 ----
+	// 照片 OCR 已移除（v2.16）：照片发给助手识别，结构化结果走此接口；
+	// 服务端照样对账 + 判重，不通过拒绝入库。请求体同确认页保存。
+	mux.HandleFunc("POST /api/receipts", a.requireAPIToken(a.addReceiptAPIHandler))
 
 	// 未匹配的路径：浏览器回首页，API 返回 404
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {

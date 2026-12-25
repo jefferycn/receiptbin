@@ -6,7 +6,6 @@ package main
 
 import (
 	"encoding/json"
-	"image"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -919,11 +918,11 @@ func requirePdftotext(t *testing.T) {
 
 func TestExtractPDFEmptyText(t *testing.T) {
 	requirePdftotext(t)
-	// 空白页 PDF：提不出文本，应报明确错误，让用户改传照片
+	// 空白页 PDF：提不出文本，应报明确错误，引导把照片发给助手
 	path := makeTextPDF(t, nil)
 	_, err := ExtractPDFText(path)
-	if err == nil || !strings.Contains(err.Error(), "照片") {
-		t.Fatalf("空白 PDF 应报“没有可读文字、请传照片”，实际 err=%v", err)
+	if err == nil || !strings.Contains(err.Error(), "助手") {
+		t.Fatalf("空白 PDF 应报“没有可读文字、发给助手”，实际 err=%v", err)
 	}
 }
 
@@ -995,104 +994,24 @@ func pdfEscape(s string) string {
 	return s
 }
 
-// 照片格式的文本层 PDF（iPhone 扫描件自带的 OCR 文本层，内容是纸质小票格式）：
-// 导出格式解析不出（或对账不过），应改走照片格式解析，并标记需要货号纠错。
-func TestParsePDFPhotoFormatTextLayer(t *testing.T) {
+// 非导出格式的文本层 PDF（如扫描件自带的 OCR 文本层）：
+// v2.16 起不在程序里解析，应报错引导把照片发给助手。
+func TestParsePDFPhotoFormatTextLayerRejected(t *testing.T) {
 	requirePdftotext(t)
 	lines := strings.Split(strings.Trim(cleanFixture, "\n"), "\n")
 	path := makeTextPDF(t, lines)
-	p, _, needsSnap, err := ParsePDFReceipt(path)
-	if err != nil {
-		t.Fatalf("照片格式文本层 PDF 解析失败：%v", err)
-	}
-	if !needsSnap {
-		t.Errorf("照片格式路径应标记需要货号纠错")
-	}
-	assertReceipt(t, p)
-	problems, _ := Reconcile(p)
-	if len(problems) != 0 {
-		t.Errorf("对账应通过，问题：%v", problems)
+	_, _, err := ParsePDFReceipt(path)
+	if err == nil || !strings.Contains(err.Error(), "助手") {
+		t.Fatalf("非导出格式 PDF 应报错引导发给助手，实际 err=%v", err)
 	}
 }
 
-func requirePdftoppm(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath(pdftoppmBin); err != nil {
-		t.Skip("未安装 pdftoppm，跳过")
-	}
-}
-
-func requireTesseract(t *testing.T) {
-	t.Helper()
-	if _, err := exec.LookPath(tesseractBin); err != nil {
-		t.Skip("未安装 tesseract，跳过")
-	}
-}
-
-// 纯图片 PDF（扫描件，无文本层）：应渲染成图再 OCR，解析结果与照片导入一致。
-func TestParsePDFImageOnly(t *testing.T) {
-	requirePdftotext(t)
-	requirePdftoppm(t)
-	requireTesseract(t)
-	p, _, needsSnap, err := ParsePDFReceipt("testdata/image_receipt.pdf")
-	if err != nil {
-		t.Fatalf("图片 PDF 解析失败：%v", err)
-	}
-	if !needsSnap {
-		t.Errorf("图片 PDF 路径应标记需要货号纠错")
-	}
-	assertReceipt(t, p)
-	problems, _ := Reconcile(p)
-	if len(problems) != 0 {
-		t.Errorf("对账应通过，问题：%v", problems)
-	}
-}
-
-// 空白 PDF：文本层没有、渲染出来也没有文字，应报明确错误而不是假装成功。
+// 空白 PDF（无文本层）：应报明确错误而不是假装成功。
 func TestParsePDFBlank(t *testing.T) {
 	requirePdftotext(t)
-	requirePdftoppm(t)
 	path := makeTextPDF(t, nil)
-	_, _, _, err := ParsePDFReceipt(path)
-	if err == nil {
-		t.Fatalf("空白 PDF 应报错")
-	}
-}
-
-// 高页图片 PDF（iPhone 存的 PDF 页面能有 45 英寸高）：渲染宽度必须封顶，
-// 否则 300dpi 渲染出巨图、渲染本身就超时（反代先 504）。断言渲染出的
-// PNG 宽度不超过 2000，且整条管线能解析成功。
-func TestParsePDFTallImagePage(t *testing.T) {
-	requirePdftotext(t)
-	requirePdftoppm(t)
-	requireTesseract(t)
-	dir, pages, err := renderPDFPages("testdata/tall_image_receipt.pdf", pdfRenderMaxPages)
-	if err != nil {
-		t.Fatalf("渲染高页 PDF 失败：%v", err)
-	}
-	defer os.RemoveAll(dir)
-	f, err := os.Open(pages[0])
-	if err != nil {
-		t.Fatalf("打开渲染图失败：%v", err)
-	}
-	cfg, _, err := image.DecodeConfig(f)
-	f.Close()
-	if err != nil {
-		t.Fatalf("读渲染图尺寸失败：%v", err)
-	}
-	if cfg.Width > 2000 {
-		t.Errorf("渲染图宽度 %d 超过封顶 2000", cfg.Width)
-	}
-	p, _, needsSnap, err := ParsePDFReceipt("testdata/tall_image_receipt.pdf")
-	if err != nil {
-		t.Fatalf("高页图片 PDF 解析失败：%v", err)
-	}
-	if !needsSnap {
-		t.Errorf("图片 PDF 路径应标记需要货号纠错")
-	}
-	assertReceipt(t, p)
-	problems, _ := Reconcile(p)
-	if len(problems) != 0 {
-		t.Errorf("对账应通过，问题：%v", problems)
+	_, _, err := ParsePDFReceipt(path)
+	if err == nil || !strings.Contains(err.Error(), "助手") {
+		t.Fatalf("空白 PDF 应报错引导发给助手，实际 err=%v", err)
 	}
 }

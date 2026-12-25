@@ -1,5 +1,5 @@
-// 扫小票：拍照上传 → OCR → 确认页人工核对 → 保存。
-// 也可以上传官网导出的小票 PDF：直接读文本层解析，比 OCR 准。
+// 导入小票：上传官网导出的 PDF → 读文本层解析 → 确认页人工核对 → 保存。
+// 照片小票不在程序里识别（v2.16 起），发给助手识别后经机器接口入库。
 // 确认页实时对账：原价 − 折扣 = 小计，小计 + 税 = 总计，
 // 对不上（误差 > 1 分）时保存按钮禁用；服务端保存时还会再校验一次。
 // 分类与中文名由商品词典自动填：确认页只显示解析出的分类，不用手动选；
@@ -31,7 +31,7 @@ function centsToDollars(c) {
   return (c / 100).toFixed(2);
 }
 
-// ---------- 上传与 OCR ----------
+// ---------- 上传 PDF ----------
 const dropzone = $('dropzone');
 const photoInput = $('photoInput');
 dropzone.addEventListener('click', e => {
@@ -53,16 +53,9 @@ function isPDFFile(file) {
 }
 
 async function handleFile(file) {
-  const pdf = isPDFFile(file);
-  if (!pdf && !file.type.startsWith('image/')) { toast('请上传图片或 PDF'); return; }
-  const preview = $('previewImg');
-  if (pdf) {
-    preview.hidden = true;
-  } else {
-    preview.src = URL.createObjectURL(file);
-    preview.hidden = false;
-  }
-  $('ocrStatus').innerHTML = '<span class="spinner"></span> ' + (pdf ? '正在读取 PDF，请稍候…' : '正在识别小票，请稍候…');
+  if (!isPDFFile(file)) { toast('这里只支持官网导出的 PDF；照片小票请发给助手'); return; }
+  $('previewImg').hidden = true;
+  $('ocrStatus').innerHTML = '<span class="spinner"></span> 正在读取 PDF，请稍候…';
   const fd = new FormData();
   fd.append('photo', file);
   let d;
@@ -83,7 +76,7 @@ async function handleFile(file) {
   showConfirm(d.receipt, d.problems || []);
 }
 
-// 手动录入：OCR 完全失败时的退路，从空表开始填。
+// 手动录入：从空表开始填。
 $('manualBtn').addEventListener('click', () => {
   uploadId = '';
   rawText = '';
